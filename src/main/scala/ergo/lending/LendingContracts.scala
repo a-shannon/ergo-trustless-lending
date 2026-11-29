@@ -30,18 +30,19 @@ object LendingContracts {
 
   val BlocksPerYear: Long = 262_800L // ~2-min Ergo blocks * 365 days
 
-  def compileV6(source: String, env: ScriptEnv = Map.empty): (ErgoTree, Array[Byte]) = {
-    VersionContext.withVersions(VersionContext.V6SoftForkVersion, VersionContext.V6SoftForkVersion) {
-      implicit val IR: CompiletimeIRContext = new CompiletimeIRContext
-      val compiler = SigmaCompiler(ErgoAddressEncoder.MainnetNetworkPrefix)
-      val compiled = compiler.compile(env, source)
-      val prop     = compiled.buildTree.asSigmaProp
-      val header   = ErgoTree.headerWithVersion(ErgoTree.ConstantSegregationHeader, VersionContext.V6SoftForkVersion)
-      val tree     = ErgoTree.fromProposition(header, prop)
-      val bytes    = ErgoTreeSerializer.DefaultSerializer.serializeErgoTree(tree)
-      (tree, bytes)
+  def compileV6(source: String, env: ScriptEnv = Map.empty): (ErgoTree, Array[Byte]) =
+    this.synchronized {
+      VersionContext.withVersions(VersionContext.V6SoftForkVersion, VersionContext.V6SoftForkVersion) {
+        implicit val IR: CompiletimeIRContext = new CompiletimeIRContext
+        val compiler = SigmaCompiler(ErgoAddressEncoder.MainnetNetworkPrefix)
+        val compiled = compiler.compile(env, source)
+        val prop     = compiled.buildTree.asSigmaProp
+        val header   = ErgoTree.headerWithVersion(ErgoTree.ConstantSegregationHeader, VersionContext.V6SoftForkVersion)
+        val tree     = ErgoTree.fromProposition(header, prop)
+        val bytes    = ErgoTreeSerializer.DefaultSerializer.serializeErgoTree(tree)
+        (tree, bytes)
+      }
     }
-  }
 
   def p2sAddress(tree: ErgoTree, mainnet: Boolean): String = {
     val prefix = if (mainnet) ErgoAddressEncoder.MainnetNetworkPrefix else ErgoAddressEncoder.TestnetNetworkPrefix
@@ -56,22 +57,39 @@ object LendingContracts {
       |  // SELF.value: Borrower's locked ERG collateral
       |  // R4: Coll(principalDebtTokens, borrowHeight, annualRateBps, liquidationRatioBps, liqBonusBps, minBoxErg)
       |  // R5: Coll(lenderPayHash, borrowerPayHash) (32B blake2b256(ErgoTree) each)
-      |  val terms     = SELF.R4[Coll[Long]].get
-      |  val payHashes = SELF.R5[Coll[Coll[Byte]]].get
+      |  val terms     = SELF.R4[Coll[Long]].getOrElse(Coll[Long]())
+      |  val payHashes = SELF.R5[Coll[Coll[Byte]]].getOrElse(Coll[Coll[Byte]]())
       |
-      |  val stateOk   = terms.size == 6 && payHashes.size == 2 && OUTPUTS.size >= 2
-      |  val principal = if (stateOk) terms(0) else 0L
-      |  val borrowH   = if (stateOk) terms(1) else 0L
-      |  val rateBps   = if (stateOk) terms(2) else 0L
-      |  val liqRatio  = if (stateOk) terms(3) else 13000L
-      |  val liqBonus  = if (stateOk) terms(4) else 500L
-      |  val minBox    = if (stateOk) terms(5) else 1000000L
-      |  val lenderH   = if (stateOk) payHashes(0) else Coll[Byte]()
-      |  val borrowerH = if (stateOk) payHashes(1) else Coll[Byte]()
+      |  val shapeOk   =
+      |    terms.size == 6 &&
+      |    payHashes.size == 2 &&
+      |    payHashes(0).size == 32 &&
+      |    payHashes(1).size == 32 &&
+      |    OUTPUTS.size >= 1
+      |  val principal = if (shapeOk) terms(0) else 0L
+      |  val borrowH   = if (shapeOk) terms(1) else -1L
+      |  val rateBps   = if (shapeOk) terms(2) else -1L
+      |  val liqRatio  = if (shapeOk) terms(3) else 0L
+      |  val liqBonus  = if (shapeOk) terms(4) else -1L
+      |  val minBox    = if (shapeOk) terms(5) else 0L
+      |  val lenderH   = if (shapeOk) payHashes(0) else Coll[Byte]()
+      |  val borrowerH = if (shapeOk) payHashes(1) else Coll[Byte]()
       |
-      |  val elapsed   = if (HEIGHT.toLong > borrowH) HEIGHT.toLong - borrowH else 0L
-      |  val interest  = ((principal.toBigInt * rateBps.toBigInt * elapsed.toBigInt) / (10000.toBigInt * blocksPerYear.toBigInt)).toLong
-      |  val totalDebt = principal + interest
+      |  val stateOk   =
+      |    shapeOk &&
+      |    blocksPerYear > 0L &&
+      |    principal > 0L &&
+      |    borrowH >= 0L &&
+      |    rateBps >= 0L && rateBps <= 100000L &&
+      |    liqRatio >= 10000L && liqRatio <= 100000L &&
+      |    liqBonus >= 0L && liqBonus <= 5000L &&
+      |    minBox >= 1000000L && minBox <= 100000000L
+      |
+      |  val elapsed      = if (stateOk && HEIGHT.toLong > borrowH) HEIGHT.toLong - borrowH else 0L
+      |  val interestBig  =
+      |    if (stateOk) (principal.toBigInt * rateBps.toBigInt * elapsed.toBigInt) / (10000.toBigInt * blocksPerYear.toBigInt)
+      |    else 0.toBigInt
+      |  val totalDebtBig = principal.toBigInt + interestBig
       |
       |  // Anti-double-satisfaction receipt check: lender receives >= totalDebt of `debtTokenId` bound via R4 == SELF.id!
       |  val lenderPaid = OUTPUTS.exists({ (o: Box) =>
@@ -79,7 +97,7 @@ object LendingContracts {
       |    blake2b256(o.propositionBytes) == lenderH &&
       |    o.R4[Coll[Byte]].getOrElse(Coll[Byte]()) == SELF.id &&
       |    dt.size == 1 &&
-      |    dt(0)._2 >= totalDebt
+      |    dt(0)._2.toBigInt >= totalDebtBig
       |  })
       |
       |  // Branch 0: Healthy Repayment — lender gets full debt+interest, borrower gets 100% of ERG collateral back!
@@ -88,35 +106,38 @@ object LendingContracts {
       |    o.R4[Coll[Byte]].getOrElse(Coll[Byte]()) == SELF.id &&
       |    o.value >= SELF.value
       |  })
-      |  val isHealthyRepay = stateOk && lenderPaid && borrowerFullReturn
+      |  val isHealthyRepay = stateOk && OUTPUTS.size >= 2 && lenderPaid && borrowerFullReturn
       |
       |  // Branch 1: Permissionless Oracle-Driven Partial Liquidation (CR < liquidationRatioBps)
-      |  // Reads authenticated oracle box `CONTEXT.dataInputs(0)` -> R4[Long] = nanoErgPerDebtToken!
-      |  val oracleAuth =
-      |    CONTEXT.dataInputs.size > 0 &&
-      |    CONTEXT.dataInputs(0).tokens.size > 0 &&
-      |    CONTEXT.dataInputs(0).tokens(0)._1 == oracleNftId &&
-      |    CONTEXT.dataInputs(0).tokens(0)._2 == 1L &&
-      |    CONTEXT.dataInputs(0).R4[Long].isDefined
+      |  // Reads authenticated fresh oracle box `CONTEXT.dataInputs(0)` -> R4[Long] = nanoErgPerDebtToken!
+      |  val isLiquidation = if (!isHealthyRepay && stateOk && lenderPaid && CONTEXT.dataInputs.size > 0) {
+      |    val oracle = CONTEXT.dataInputs(0)
+      |    val oracleAuth =
+      |      oracle.tokens.size > 0 &&
+      |      oracle.tokens(0)._1 == oracleNftId &&
+      |      oracle.tokens(0)._2 == 1L &&
+      |      oracle.R4[Long].isDefined
+      |    val oracleH = oracle.creationInfo._1.toLong
+      |    val oracleFresh = oracleH >= borrowH && oracleH <= HEIGHT.toLong && (HEIGHT.toLong - oracleH) <= 60L
+      |    if (oracleAuth && oracleFresh) {
+      |      val nanoPerTok = oracle.R4[Long].get
+      |      if (nanoPerTok > 0L && nanoPerTok <= 100000000000000000L) {
+      |        val debtValBig = totalDebtBig * nanoPerTok.toBigInt
+      |        val isUnderCol = (SELF.value.toBigInt * 10000.toBigInt) < (debtValBig * liqRatio.toBigInt)
+      |        val maxSeizeB  = (debtValBig * (10000L + liqBonus).toBigInt) / 10000.toBigInt
+      |        val maxSeize   = if (maxSeizeB >= SELF.value.toBigInt) SELF.value else maxSeizeB.toLong
+      |        val excessErg  = SELF.value - maxSeize
+      |        val excessOk   =
+      |          if (excessErg >= minBox) {
+      |            OUTPUTS.exists({ (o: Box) =>
+      |              blake2b256(o.propositionBytes) == borrowerH &&
+      |              o.R4[Coll[Byte]].getOrElse(Coll[Byte]()) == SELF.id &&
+      |              o.value >= excessErg
+      |            })
+      |          } else true
       |
-      |  val isLiquidation = if (!isHealthyRepay && stateOk && lenderPaid && oracleAuth) {
-      |    val nanoPerTok = CONTEXT.dataInputs(0).R4[Long].get
-      |    if (nanoPerTok > 0L) {
-      |      val debtValBig = totalDebt.toBigInt * nanoPerTok.toBigInt
-      |      val isUnderCol = (SELF.value.toBigInt * 10000.toBigInt) < (debtValBig * liqRatio.toBigInt)
-      |      val maxSeizeB  = (debtValBig * (10000L + liqBonus).toBigInt) / 10000.toBigInt
-      |      val maxSeize   = if (maxSeizeB >= SELF.value.toBigInt) SELF.value else maxSeizeB.toLong
-      |      val excessErg  = SELF.value - maxSeize
-      |      val excessOk   =
-      |        if (excessErg >= minBox) {
-      |          OUTPUTS.exists({ (o: Box) =>
-      |            blake2b256(o.propositionBytes) == borrowerH &&
-      |            o.R4[Coll[Byte]].getOrElse(Coll[Byte]()) == SELF.id &&
-      |            o.value >= excessErg
-      |          })
-      |        } else true
-      |
-      |      isUnderCol && excessOk
+      |        isUnderCol && excessOk
+      |      } else false
       |    } else false
       |  } else false
       |
@@ -129,34 +150,46 @@ object LendingContracts {
   val AtomicFlashLoanPoolScript: String =
     """{
       |  // tokens(0): (poolNftId, 1L)
-      |  // tokens(1) (optional): (liquidityTokenId, tokenQty) — also flash-loanable atomically!
+      |  // tokens(1..n-1) (optional): (liquidityTokenId, tokenQty) — ALL flash-loanable atomically & 100% conserved!
       |  // R4: Coll(feeBps, minFeeErg, flashLoanCount)
       |  val hasNft     = SELF.tokens.size >= 1 && SELF.tokens(0)._1 == poolNftId && SELF.tokens(0)._2 == 1L
-      |  val meta       = SELF.R4[Coll[Long]].get
+      |  val meta       = SELF.R4[Coll[Long]].getOrElse(Coll[Long]())
       |  val uniquePool = INPUTS.filter({ (b: Box) => b.tokens.size > 0 && b.tokens(0)._1 == poolNftId }).size == 1
-      |  val stateOk    = hasNft && uniquePool && meta.size == 3 && OUTPUTS.size >= 1
+      |  val shapeOk    = hasNft && uniquePool && meta.size == 3 && OUTPUTS.size >= 1
       |
-      |  val feeBps     = if (stateOk) meta(0) else 9L
-      |  val minFeeErg  = if (stateOk) meta(1) else 1000000L
-      |  val flashCnt   = if (stateOk) meta(2) else 0L
+      |  val feeBps     = if (shapeOk) meta(0) else -1L
+      |  val minFeeErg  = if (shapeOk) meta(1) else -1L
+      |  val flashCnt   = if (shapeOk) meta(2) else -1L
+      |  val stateOk    =
+      |    shapeOk &&
+      |    feeBps >= 0L && feeBps <= 10000L &&
+      |    minFeeErg >= 0L &&
+      |    (feeBps > 0L || minFeeErg > 0L) &&
+      |    flashCnt >= 0L && flashCnt < 9223372036854775807L
       |
       |  val succ       = OUTPUTS(0)
-      |  val pctFee     = ((SELF.value.toBigInt * feeBps.toBigInt) / 10000.toBigInt).toLong
-      |  val reqFee     = if (pctFee >= minFeeErg) pctFee else minFeeErg
+      |  val pctFeeBig  = if (stateOk) (SELF.value.toBigInt * feeBps.toBigInt) / 10000.toBigInt else 0.toBigInt
+      |  val reqFeeBig  = if (pctFeeBig >= minFeeErg.toBigInt) pctFeeBig else minFeeErg.toBigInt
       |
-      |  // Enforce 100% token liquidity preservation across all pool tokens (0 = NFT, 1.. = flash-loaned tokens!)
+      |  // Enforce 100% token liquidity preservation across ALL pool tokens (0 = NFT, 1..n-1 = flash-loaned tokens!)
       |  val tokensReturned =
+      |    stateOk &&
       |    succ.tokens.size == SELF.tokens.size &&
       |    succ.tokens(0) == SELF.tokens(0) &&
-      |    (if (SELF.tokens.size >= 2) (succ.tokens(1)._1 == SELF.tokens(1)._1 && succ.tokens(1)._2 >= SELF.tokens(1)._2) else true)
+      |    SELF.tokens.zip(succ.tokens).forall({ (p: ((Coll[Byte], Long), (Coll[Byte], Long))) =>
+      |      p._2._1 == p._1._1 && p._2._2 >= p._1._2
+      |    })
       |
       |  // Permissionless Zero-Collateral Atomic Flash Loan: repay 100% principal + fee in OUTPUTS(0) of the SAME tx!
       |  val isFlashRepaid =
       |    stateOk &&
       |    succ.propositionBytes == SELF.propositionBytes &&
       |    tokensReturned &&
-      |    succ.value >= SELF.value + reqFee &&
-      |    succ.R4[Coll[Long]].getOrElse(Coll[Long]()) == Coll(feeBps, minFeeErg, flashCnt + 1L)
+      |    succ.value.toBigInt >= SELF.value.toBigInt + reqFeeBig &&
+      |    succ.R4[Coll[Long]].getOrElse(Coll[Long]()) == Coll(feeBps, minFeeErg, flashCnt + 1L) &&
+      |    // Application-level storage-rent freshness guard (prevents stale creationHeight griefing)
+      |    succ.creationInfo._1 >= HEIGHT - 5 &&
+      |    succ.creationInfo._1 <= HEIGHT
       |
       |  sigmaProp(isFlashRepaid)
       |}""".stripMargin

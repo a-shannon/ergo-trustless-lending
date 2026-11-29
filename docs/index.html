@@ -48,7 +48,7 @@
   <div class="wrap">
     <div class="badges">
       <span class="badge">Zero-Callback eUTXO Atomic Flash Loans</span>
-      <span class="badge cyan">2 / 2 Exact on ergo-6.0.3.jar</span>
+      <span class="badge cyan">2 / 2 Hardened on sigma-state 6.0.3 (0 AST Errors)</span>
       <span class="badge">Borrower Excess Collateral Protection</span>
     </div>
     <h1>Ergo Trustless Lending — Partial Liquidation &amp; Atomic Flash-Loan Lab</h1>
@@ -56,10 +56,10 @@
       Drag the authenticated oracle price to watch a <code>100 ERG</code> loan (<code>1,050</code> debt tokens w/ accrued APR) cross the <code>130%</code> liquidation threshold—then execute a live <strong>Zero-Capital Single-Tx Atomic Flash-Loan Liquidation</strong>!
     </p>
     <div class="metrics">
-      <div class="metric"><div class="k">Atomic Flash Liquidation</div><div class="v">649 cost</div><div class="s">0.06% of 1M across BOTH boxes!</div></div>
-      <div class="metric"><div class="k">Healthy Loan Repay</div><div class="v">189 cost</div><div class="s">663 B tree · exact linear APR</div></div>
-      <div class="metric"><div class="k">AtomicFlashLoanPool</div><div class="v">383 B tree</div><div class="s">0.09% fee · zero reentrancy surface</div></div>
-      <div class="metric"><div class="k">Reference Node Parity</div><div class="v">2 / 2 Exact</div><div class="s">Byte-for-byte on ergo-6.0.3.jar</div></div>
+      <div class="metric"><div class="k">Atomic Flash Liquidation</div><div class="v">837 cost</div><div class="s">0.08% of 1M across BOTH boxes!</div></div>
+      <div class="metric"><div class="k">Healthy Loan Repay</div><div class="v">286 cost</div><div class="s">862 B tree · fresh oracle + BigInt APR</div></div>
+      <div class="metric"><div class="k">AtomicFlashLoanPool</div><div class="v">497 B tree</div><div class="s">0.09% fee · ALL tokens 0..n-1 conserved</div></div>
+      <div class="metric"><div class="k">Static + AST Audit</div><div class="v">0 Errors</div><div class="s">4/4 tests · Worst ErgoBox &le; 1,008 B</div></div>
     </div>
   </div>
 </header>
@@ -125,17 +125,17 @@ function runAction(kind) {
       l.textContent = `Move the oracle price slider above 0.074 ERG/tok so CR drops below 130%!`;
       return;
     }
-    v.innerHTML = `<span class="pill pass">1-TX ATOMIC FLASH-LOAN LIQUIDATION VERIFIED · TotalCost = 649 (0.06% of 1M!)</span>`;
+    v.innerHTML = `<span class="pill pass">1-TX ATOMIC FLASH-LOAN LIQUIDATION VERIFIED · TotalCost = 837 (0.08% of 1M!)</span>`;
     l.textContent =
       `INPUTS(0): AtomicFlashLoanPool (1,000 ERG + 50k tok) + INPUTS(1): CollateralLoanVault (100 ERG)\n` +
-      `DATA_INPUT(0): Authenticated Oracle NFT -> ${s.price.toFixed(3)} ERG/tok (CR = ${s.cr.toFixed(1)}% < 130%)\n` +
+      `DATA_INPUT(0): Authenticated Fresh Oracle NFT -> ${s.price.toFixed(3)} ERG/tok (CR = ${s.cr.toFixed(1)}% < 130%)\n` +
       `-------------------------------------------------------------------------\n` +
       `  OUTPUTS(0) Flash Pool Repaid : 1,000.900 ERG (+0.900 ERG 0.09% fee!)\n` +
       `  OUTPUTS(1) Lender Paid       : 1,050 debt tokens (R4 == SELF.id)\n` +
       `  OUTPUTS(2) Borrower Excess   : ${s.excess.toFixed(3)} ERG returned intact (R4 == SELF.id)!\n` +
       `  OUTPUTS(3) Liquidator Profit : +${s.profit.toFixed(3)} ERG PURE ZERO-CAPITAL PROFIT!`;
   } else if (kind === 'repay') {
-    v.innerHTML = `<span class="pill pass">HEALTHY REPAY ACCEPTED · BlockCost = 189 (0.02%)</span>`;
+    v.innerHTML = `<span class="pill pass">HEALTHY REPAY ACCEPTED · BlockCost = 286 (0.03%)</span>`;
     l.textContent = `Borrower repaid 1,050 debt tokens (1,000 principal + 50 linear APR) -> 100.000 ERG collateral returned!`;
   } else if (kind === 'skim') {
     v.innerHTML = `<span class="pill fail">BLOCKED · 1-nanoERG Flash-Loan Fee Skim Reverts Entire Atomic Tx!</span>`;

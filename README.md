@@ -10,18 +10,18 @@
 
 Because Ergo validates every input box against the **entire atomic output set of a transaction**, zero-collateral Flash Loans require no callbacks, no reentrancy guards, and no virtual-machine stack frames!
 - `AtomicFlashLoanPool` simply checks that `OUTPUTS(0)` recreates itself with **100% of its token liquidity plus `>= 0.09%` ERG fee**. If the borrower fails to repay by even `1 nanoERG`, the entire transaction fails at Ergo L1 consensus as if it never happened.
-- Composed with `CollateralLoanVault` in the **exact same transaction**, a zero-capital liquidator borrows `1,000 ERG`, liquidates an under-collateralized loan (`CR < 130%`), pays the lender in full, returns `11.80 ERG` excess collateral to the borrower, repays `1,000.90 ERG` to the flash pool, and pockets **`+3.30 ERG` pure atomic profit**—for just **`649` total cost (`0.06%` of a block)!**
+- Composed with `CollateralLoanVault` in the **exact same transaction**, a zero-capital liquidator borrows `1,000 ERG`, liquidates an under-collateralized loan (`CR < 130%`), pays the lender in full, returns `11.80 ERG` excess collateral to the borrower, repays `1,000.90 ERG` to the flash pool, and pockets **`+3.30 ERG` pure atomic profit**—for just **`837` total cost (`0.08%` of a block)!**
 
 ---
 
 ## Two Composable DeFi Contracts
 
-| Contract | Plain Role | ErgoTree Size | Measured Sigma v6 Block Cost |
+| Contract | Plain Role | ErgoTree / Worst `ErgoBox` | Measured Sigma v6 Block Cost |
 | :--- | :--- | ---: | ---: |
-| **`CollateralLoanVault`** | Over-collateralized ERG loan vault tracking linear per-block APR (`262,800` blocks/yr) and reading an authenticated `CONTEXT.dataInputs(0)` oracle (`oracleNftId`). Supports healthy repay (`R4 == SELF.id` receipts) and permissionless liquidation when `CR < 130%`, capping liquidator seizure at `debtValue × (1 + bonusBps)` and forcing 100% of remaining excess ERG back to the borrower! | **663 B** | **189** (`0.02%` of 1M) Healthy repay w/ APR |
-| **`AtomicFlashLoanPool`** | Singleton zero-collateral ERG + native-token flash-loan vault (`poolNftId`, `0.09%` fee). Composes atomically with `CollateralLoanVault` inside one Ergo transaction! | **383 B** | **649** (`0.06%` of 1M) **Combined** Atomic Flash-Loan Liquidation across both boxes! |
+| **`CollateralLoanVault`** | Over-collateralized ERG loan vault tracking exact `BigInt` per-block APR (`262,800` blocks/yr) and reading an authenticated, fresh `CONTEXT.dataInputs(0)` oracle (`oracleNftId`, `borrowH <= creationHeight <= HEIGHT`, age `<= 60` blks, price `<= 1e17`). Enforces two-sided rate/ratio/bonus/`minBox` bounds, healthy repay (`R4 == SELF.id`), and borrower-protective partial liquidation! | **862 B / 1,008 B** | **286** (`0.03%` of 1M) Healthy repay w/ APR |
+| **`AtomicFlashLoanPool`** | Singleton zero-collateral ERG + multi-token flash-loan vault (`poolNftId`, `0.09%` fee) verifying 100% preservation of ALL tokens (`0..n-1`) via `zip/forall`, two-sided fee/counter bounds, and application-level rent freshness. Composes atomically with `CollateralLoanVault` inside one Ergo transaction! | **497 B / 928 B** | **837** (`0.08%` of 1M) **Combined** Atomic Flash-Loan Liquidation across both boxes! |
 
-> **Reference Node Parity:** Both contracts are verified **2/2 byte-for-byte identical** against the official Ergo v6 reference node (`ergo-6.0.3.jar` `/script/p2sAddress` `treeVersion = 3` and `/script/addressToTree`).
+> **Verification:** Both contracts pass **`4/4`** `sigma-state 6.0.3` suites (`0 ERROR` on `ErgoTreeAstAnalyzer`, worst-case `ErgoBox <= 4,096 B`) and support `sbt "run node-parity <url>"` against an Ergo v6 node.
 
 ---
 
